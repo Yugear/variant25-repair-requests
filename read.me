@@ -1,0 +1,564 @@
+# СРО №15 — вариант 25
+## Инструкция по выполнению проекта в Windows (PowerShell 7)
+
+**Тема:** информационная система управления заявками на ремонт.
+
+Инструкция предназначена для выполнения проекта на Windows 10/11. Все команды ниже выполняются в **PowerShell 7** (`pwsh`), если отдельно не указано иное.
+
+Система позволяет регистрировать неисправности, создавать список ответственных сотрудников, назначать сотрудника на заявку, изменять статус и просматривать историю изменений.
+
+---
+
+## 0. Что потребуется
+
+Установите:
+
+- Docker Desktop с включённым Docker Engine;
+- PowerShell 7;
+- Git for Windows;
+- Python 3.12 (для запуска pytest локально).
+
+Проверьте программы:
+
+```powershell
+$PSVersionTable.PSVersion
+docker --version
+docker compose version
+git --version
+py -3.12 --version
+```
+
+Если команда `docker compose version` не выполняется, откройте Docker Desktop и дождитесь запуска Docker Engine.
+
+## 1. Откройте папку проекта
+
+Если архив распакован в `Документы`, выполните:
+
+```powershell
+Set-Location "$HOME\Documents\variant25_repair_requests"
+Get-Location
+Get-ChildItem -Force
+```
+
+В корне проекта должны находиться `app`, `tests`, `scripts`, `.github`, `Dockerfile`, `docker-compose.yml`, `requirements.txt` и `.env.example`.
+
+Все дальнейшие команды выполняйте из корневой папки проекта.
+
+## 2. Создайте файл конфигурации `.env`
+
+Если `.env` уже существует, этот шаг не перезаписывает его. Если файла ещё нет, создайте его:
+
+```powershell
+if (-not (Test-Path .env)) {
+@'
+APP_PORT=8000
+LOG_LEVEL=INFO
+POSTGRES_DB=repair_requests
+POSTGRES_USER=repair_user
+POSTGRES_PASSWORD=RepairPass2026_25
+DATABASE_URL=postgresql+psycopg://repair_user:RepairPass2026_25@db:5432/repair_requests
+'@ | Set-Content -Path .env -Encoding ascii
+}
+
+Test-Path .env
+```
+
+Ожидаемый результат проверки — `True`.
+
+Откройте конфигурацию:
+
+```powershell
+notepad .env
+```
+
+Убедитесь, что `POSTGRES_PASSWORD` и пароль внутри `DATABASE_URL` совпадают. Если база уже запускалась с другим паролем, не меняйте его без необходимости: используйте прежнее значение. Файл `.env` содержит пароль и не должен загружаться в GitHub.
+
+## 3. Проверьте конфигурацию и запустите контейнеры
+
+Проверка Docker Compose:
+
+```powershell
+docker compose config --quiet
+```
+
+Сборка образа и запуск приложения с PostgreSQL:
+
+```powershell
+docker compose up -d --build
+```
+
+Проверьте состояние контейнеров:
+
+```powershell
+docker compose ps
+```
+
+Должны работать два сервиса:
+
+- `repair_requests_app` — приложение FastAPI;
+- `repair_requests_db` — база данных PostgreSQL.
+
+Посмотрите журналы, если один из контейнеров не запустился:
+
+```powershell
+docker compose logs --tail=100 app
+docker compose logs --tail=100 db
+```
+
+Проверка приложения:
+
+```powershell
+Start-Sleep -Seconds 5
+Invoke-RestMethod http://localhost:8000/health
+```
+
+Ожидаемый ответ содержит `status: ok` и `database: available`.
+
+Откройте в браузере:
+
+- Swagger UI: http://localhost:8000/docs
+- Проверка состояния: http://localhost:8000/health
+
+В Swagger UI можно выполнять те же запросы, что и командами PowerShell ниже.
+
+**Место для скриншота 1:** работающие контейнеры (`docker compose ps`).
+
+**Место для скриншота 2:** открытая страница Swagger UI (`/docs`).
+
+## 4. Выполните основные операции с заявками через PowerShell
+
+### 4.1. Подготовьте функцию для отправки JSON в UTF-8
+
+Используйте PowerShell 7. Функция ниже отправляет тело запроса именно в UTF-8. Русские строки в примерах записаны через Unicode-последовательности, чтобы избежать проблем с кодировкой консоли.
+
+```powershell
+$baseUrl = "http://localhost:8000"
+
+function Invoke-ApiJson {
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateSet("POST", "PATCH")]
+        [string]$Method,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Uri,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Json
+    )
+
+    $utf8Body = [System.Text.Encoding]::UTF8.GetBytes($Json)
+
+    Invoke-RestMethod `
+        -Method $Method `
+        -Uri $Uri `
+        -ContentType "application/json; charset=utf-8" `
+        -Body $utf8Body
+}
+```
+
+### 4.2. Создайте ответственного сотрудника
+
+```powershell
+$responsible = Invoke-ApiJson `
+    -Method POST `
+    -Uri "$baseUrl/api/responsibles" `
+    -Json '{"name":"\u0418\u0432\u0430\u043d \u041f\u0435\u0442\u0440\u043e\u0432","role":"\u042d\u043b\u0435\u043a\u0442\u0440\u0438\u043a"}'
+
+$responsibleId = [int]$responsible.id
+$responsible | Format-List *
+Write-Host "ID ответственного: $responsibleId"
+```
+
+### 4.3. Зарегистрируйте неисправность
+
+```powershell
+$request = Invoke-ApiJson `
+    -Method POST `
+    -Uri "$baseUrl/api/requests" `
+    -Json '{"title":"\u041d\u0435 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u043e\u0441\u0432\u0435\u0449\u0435\u043d\u0438\u0435","description":"\u041d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u043e \u043f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u043e\u0441\u0432\u0435\u0449\u0435\u043d\u0438\u0435 \u0432 \u0430\u0443\u0434\u0438\u0442\u043e\u0440\u0438\u0438 204.","location":"\u041a\u043e\u0440\u043f\u0443\u0441 \u0410, \u0430\u0443\u0434\u0438\u0442\u043e\u0440\u0438\u044f 204","priority":"\u0412\u044b\u0441\u043e\u043a\u0438\u0439"}'
+
+$requestId = [int]$request.id
+$request | Format-List *
+Write-Host "ID заявки: $requestId"
+```
+
+При создании новой заявки её начальный статус — `Новая`.
+
+### 4.4. Посмотрите заявки и сотрудников
+
+```powershell
+Invoke-RestMethod "$baseUrl/api/requests" | Format-Table id, title, status, priority, responsible_id
+Invoke-RestMethod "$baseUrl/api/responsibles" | Format-Table id, name, role
+```
+
+### 4.5. Назначьте сотрудника на заявку
+
+Выполните после создания сотрудника и заявки в этой же сессии PowerShell:
+
+```powershell
+$assignJson = "{`"responsible_id`":$responsibleId}"
+
+Invoke-ApiJson `
+    -Method PATCH `
+    -Uri "$baseUrl/api/requests/$requestId/assign" `
+    -Json $assignJson
+```
+
+### 4.6. Переведите заявку в работу
+
+```powershell
+Invoke-ApiJson `
+    -Method PATCH `
+    -Uri "$baseUrl/api/requests/$requestId/status" `
+    -Json '{"status":"\u0412 \u0440\u0430\u0431\u043e\u0442\u0435","comment":"\u0420\u0430\u0431\u043e\u0442\u044b \u043d\u0430\u0447\u0430\u0442\u044b"}'
+```
+
+### 4.7. Завершите ремонт
+
+После успешного перехода в `В работе`:
+
+```powershell
+Invoke-ApiJson `
+    -Method PATCH `
+    -Uri "$baseUrl/api/requests/$requestId/status" `
+    -Json '{"status":"\u0412\u044b\u043f\u043e\u043b\u043d\u0435\u043d\u0430","comment":"\u041d\u0435\u0438\u0441\u043f\u0440\u0430\u0432\u043d\u043e\u0441\u0442\u044c \u0443\u0441\u0442\u0440\u0430\u043d\u0435\u043d\u0430"}'
+```
+
+Допустимые приоритеты: `Низкий`, `Средний`, `Высокий`.
+
+Допустимые статусы: `Новая`, `В работе`, `Выполнена`, `Отменена`.
+
+Допустимая последовательность работы: `Новая` → `В работе` → `Выполнена`. Заявку также можно отменить. Закрытые заявки (`Выполнена`, `Отменена`) нельзя снова открыть или переназначить. Повторная установка того же статуса также возвращает HTTP 409.
+
+### 4.8. Проверьте карточку и историю
+
+```powershell
+Invoke-RestMethod "$baseUrl/api/requests/$requestId" | Format-List *
+Invoke-RestMethod "$baseUrl/api/requests/$requestId/history" | Format-Table id, action, old_value, new_value, comment
+```
+
+В истории должны быть события создания, назначения ответственного и изменения статуса.
+
+**Место для скриншота 3:** созданный сотрудник и зарегистрированная заявка.
+
+**Место для скриншота 4:** заявка со статусом `В работе` и назначенным сотрудником.
+
+**Место для скриншота 5:** заявка со статусом `Выполнена` и история изменений.
+
+## 5. Запустите автоматические тесты
+
+Тесты используют временную базу SQLite и не меняют рабочую базу PostgreSQL.
+
+Создайте виртуальное окружение:
+
+```powershell
+py -3.12 -m venv .venv
+```
+
+Если PowerShell запрещает активацию окружения, разрешите её только для текущего окна:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+Активируйте окружение и установите зависимости:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+Запустите тесты:
+
+```powershell
+pytest -v
+```
+
+В проекте предусмотрено шесть тестов: проверка `/health`, создание и получение заявки, назначение ответственного, допустимая смена статуса и история, запрет недопустимого перехода, запрет повторного открытия выполненной заявки.
+
+**Место для скриншота 6:** результат `pytest -v` с успешными тестами.
+
+## 6. Настройте Git и GitHub Actions
+
+### 6.1. Настройте имя и почту Git
+
+Укажите свои данные:
+
+```powershell
+git config --global user.name "Ваше Имя"
+git config --global user.email "ваша_почта@example.com"
+```
+
+### 6.2. Инициализируйте репозиторий и создайте коммит
+
+```powershell
+git init
+git branch -M main
+git check-ignore .env
+git status
+git add .
+git commit -m "Initial commit: repair requests system"
+```
+
+Команда `git check-ignore .env` должна показать `.env`. Это означает, что файл с паролем исключён из Git.
+
+### 6.3. Создайте пустой репозиторий GitHub
+
+На странице https://github.com/new создайте репозиторий, например `variant25-repair-requests`. Не добавляйте при создании отдельные README, `.gitignore` или лицензию: файлы проекта уже подготовлены.
+
+Подключите удалённый репозиторий. Замените `YOUR_USERNAME` на свой логин GitHub:
+
+```powershell
+$remote = "https://github.com/YOUR_USERNAME/variant25-repair-requests.git"
+git remote add origin $remote
+git push -u origin main
+```
+
+Если `origin` уже существует, вместо `git remote add origin` выполните:
+
+```powershell
+git remote set-url origin $remote
+git push -u origin main
+```
+
+### 6.4. Проверьте GitHub Actions
+
+Откройте репозиторий GitHub → вкладка **Actions**. Файл `.github/workflows/ci.yml` запускает тесты и сборку Docker-образа при отправке изменений в `main`/`master`, а также при Pull Request.
+
+Для повторного запуска измените README и отправьте коммит:
+
+```powershell
+Add-Content README.md "`nПроверка автоматического запуска CI."
+git add README.md
+git commit -m "Check GitHub Actions"
+git push
+```
+
+В Actions дождитесь завершения workflow. Успешный результат обозначается зелёной отметкой.
+
+**Место для скриншота 7:** GitHub-репозиторий с файлами проекта.
+
+**Место для скриншота 8:** успешный запуск GitHub Actions.
+
+## 7. Мониторинг и имитация отказа
+
+Проверка состояния контейнеров:
+
+```powershell
+docker compose ps
+```
+
+Журналы приложения и базы данных:
+
+```powershell
+docker compose logs --tail=100 app
+docker compose logs --tail=100 db
+```
+
+Использование ресурсов:
+
+```powershell
+docker stats --no-stream
+```
+
+Имитация отказа PostgreSQL:
+
+```powershell
+docker compose stop db
+Start-Sleep -Seconds 3
+$response = Invoke-WebRequest -Uri "$baseUrl/health" -SkipHttpErrorCheck
+$response.StatusCode
+$response.Content
+```
+
+Во время остановки БД приложение должно вернуть HTTP 503. Восстановите БД:
+
+```powershell
+docker compose start db
+Start-Sleep -Seconds 10
+Invoke-RestMethod "$baseUrl/health"
+```
+
+После восстановления ожидается `status: ok`, `database: available`.
+
+**Место для скриншота 9:** состояние контейнеров и журналы.
+
+**Место для скриншота 10:** результат проверки `/health` во время остановки БД и после её запуска.
+
+## 8. Резервное копирование и восстановление PostgreSQL
+
+Команды ниже выполняются в PowerShell из корня проекта. Убедитесь, что контейнер `repair_requests_db` запущен.
+
+### 8.1. Создайте резервную копию
+
+```powershell
+New-Item -ItemType Directory -Force .\backups | Out-Null
+$timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
+$backupPath = (Join-Path (Get-Location) "backups\repair_requests_$timestamp.dump")
+
+docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc -f /tmp/repair_requests.dump'
+if ($LASTEXITCODE -ne 0) { throw "Не удалось создать дамп PostgreSQL" }
+
+docker cp repair_requests_db:/tmp/repair_requests.dump $backupPath
+if ($LASTEXITCODE -ne 0) { throw "Не удалось скопировать резервную копию" }
+
+Get-Item $backupPath | Format-List FullName, Length, LastWriteTime
+```
+
+Файл `.dump` должен появиться в папке `backups`.
+
+### 8.2. Восстановите данные из копии
+
+**Внимание:** восстановление заменяет содержимое текущей базы. Выполняйте его только после создания резервной копии и при необходимости демонстрации восстановления.
+
+```powershell
+$backup = Get-ChildItem .\backups\*.dump |
+    Sort-Object LastWriteTime -Descending |
+    Select-Object -First 1
+
+if (-not $backup) { throw "В папке backups нет файлов .dump" }
+
+Write-Host "Выбрана копия: $($backup.FullName)"
+$confirm = Read-Host "Для подтверждения восстановления введите YES"
+
+if ($confirm -eq "YES") {
+    docker cp $backup.FullName repair_requests_db:/tmp/restore.dump
+    if ($LASTEXITCODE -ne 0) { throw "Не удалось скопировать файл в контейнер" }
+
+    docker compose exec -T db sh -c 'pg_restore --clean --if-exists --no-owner --exit-on-error -U "$POSTGRES_USER" -d "$POSTGRES_DB" /tmp/restore.dump'
+    if ($LASTEXITCODE -ne 0) { throw "Ошибка восстановления PostgreSQL" }
+
+    Write-Host "Восстановление завершено"
+} else {
+    Write-Host "Восстановление отменено"
+}
+```
+
+Проверьте, что API отвечает и записи доступны:
+
+```powershell
+Invoke-RestMethod "$baseUrl/health"
+Invoke-RestMethod "$baseUrl/api/requests" | Format-Table id, title, status
+```
+
+**Место для скриншота 11:** файл резервной копии в папке `backups`.
+
+**Место для скриншота 12:** успешное восстановление и проверка данных через API.
+
+## 9. Проверка базовой безопасности
+
+Убедитесь, что приложение работает от непривилегированного пользователя:
+
+```powershell
+docker compose exec app whoami
+```
+
+Ожидаемый результат: `appuser`.
+
+Проверьте, что `.env` исключён из Git:
+
+```powershell
+git check-ignore .env
+```
+
+Убедитесь, что PostgreSQL не опубликован на порт Windows-хоста:
+
+```powershell
+docker port repair_requests_db
+```
+
+Команда не должна показывать опубликованные порты. PostgreSQL доступен приложению через внутреннюю сеть Docker.
+
+**Место для скриншота 13:** `appuser`, исключение `.env` и отсутствие опубликованного порта PostgreSQL.
+
+## 10. Завершение работы
+
+Остановить и удалить контейнеры и сеть, сохранив данные PostgreSQL в Docker Volume:
+
+```powershell
+docker compose down
+```
+
+Повторный запуск:
+
+```powershell
+docker compose up -d
+```
+
+**Не используйте `docker compose down -v`, если не хотите удалить том и все сохранённые данные PostgreSQL.**
+
+## 11. Частые ошибки
+
+### `.env` не найден
+
+Проверьте, что PowerShell находится в корне проекта:
+
+```powershell
+Get-Location
+Test-Path .env
+```
+
+Если файла нет, повторите шаг 2.
+
+### `???????` вместо русских символов в запросе
+
+Используйте PowerShell 7 и функцию `Invoke-ApiJson` из шага 4.1. Не отправляйте русские значения через обычный `ConvertTo-Json` из старого Windows PowerShell 5.1. В командах этого файла русские значения в JSON представлены Unicode-последовательностями.
+
+### `404 Not Found` при PATCH
+
+Проверьте, что `$baseUrl` задан, а `$requestId` не пустой:
+
+```powershell
+$baseUrl
+$requestId
+Invoke-RestMethod "$baseUrl/api/requests" | Format-Table id, title, status
+```
+
+Если открыли новое окно PowerShell, переменные из старого окна не сохраняются. Получите список заявок и задайте `$requestId` заново:
+
+```powershell
+$requests = @(Invoke-RestMethod "$baseUrl/api/requests")
+$requests | Format-Table id, title, status
+$requestId = [int](Read-Host "Введите ID заявки со статусом Новая")
+```
+
+### HTTP 409 при назначении или изменении статуса
+
+Проверьте текущий статус заявки:
+
+```powershell
+Invoke-RestMethod "$baseUrl/api/requests/$requestId" | Format-List id, title, status, responsible_id
+```
+
+Закрытая заявка (`Выполнена` или `Отменена`) не может быть переназначена или возвращена в работу. Нельзя также повторно установить статус, который уже стоит у заявки. Для демонстрации полного процесса создайте новую заявку и выполняйте переходы последовательно.
+
+### Контейнер не запускается
+
+Посмотрите журналы:
+
+```powershell
+docker compose ps
+docker compose logs --tail=100 app
+docker compose logs --tail=100 db
+```
+
+После исправления конфигурации пересоберите приложение:
+
+```powershell
+docker compose up -d --build
+```
+
+## 12. Что показать при защите
+
+1. Запуск приложения через Docker Compose и страницу Swagger UI.
+2. Создание ответственного и заявки.
+3. Назначение ответственного, переход `Новая` → `В работе` → `Выполнена` и историю событий.
+4. Успешное выполнение автоматических тестов.
+5. Git-репозиторий и зелёный workflow GitHub Actions.
+6. Состояние контейнеров, журналы и результат имитации отказа PostgreSQL.
+7. Создание резервной копии и восстановление данных.
+8. Проверки `.env`, пользователя `appuser` и сетевой конфигурации PostgreSQL.
+
+Скриншоты вставьте в технический отчёт только после фактического выполнения соответствующих шагов.
